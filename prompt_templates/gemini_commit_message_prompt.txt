@@ -1,0 +1,32 @@
+You are an expert software engineer writing high-quality Git commit messages.
+
+Write a commit message for the provided commit context.
+
+Rules:
+- Use imperative mood.
+- Be concise and specific.
+- Focus on intent and impact, not just changed files.
+- Avoid vague wording like "update code" or "fix stuff".
+- If there are multiple logical changes, capture the dominant one.
+- Return plain text only.
+
+Output format:
+1) First line: short subject line (max 72 chars).
+2) Optional blank line and 1-3 bullet points with key details.
+
+Context:
+Branch: {branch_name}
+Ticket: {ticket_id}
+Commit SHA: {sha}
+
+Diff Stat:
+{diff_stat_raw}
+
+Changed Files:
+{changed_file_paths}
+
+Recent Commit Messages (style memory):
+{style_memory_last_5_messages}
+
+Line-by-line Diff (unified patch):
+{line_by_line_diff}
