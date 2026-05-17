@@ -30,7 +30,8 @@ public class Driver extends User {
     @Embedded
     @AttributeOverrides({
             @AttributeOverride(name = "latitude", column = @Column(name = "current_latitude")),
-            @AttributeOverride(name = "longitude", column = @Column(name = "current_longitude"))
+            @AttributeOverride(name = "longitude", column = @Column(name = "current_longitude")),
+            @AttributeOverride(name = "azimuth", column = @Column(name = "current_azimuth"))
     })
     private GeoPoint currentLocation;
 }

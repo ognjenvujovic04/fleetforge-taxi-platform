@@ -30,6 +30,8 @@ public class RideLocation {
     @Column(nullable = false)
     private double longitude;
 
+    private Double azimuth;
+
     @Column(nullable = false)
     private LocalDateTime recordedAt;
 }
