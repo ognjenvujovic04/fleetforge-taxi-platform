@@ -1,11 +1,11 @@
-import { Component, OnInit, ViewChild, ViewEncapsulation } from '@angular/core';
+import { Component, OnInit, OnDestroy, ViewChild, ViewEncapsulation } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { MapComponent } from '../../shared/map/map';
 import { VehicleLocationDTO } from '../../shared/models/vehicle.model';
 import { VehicleService } from '../../shared/services/vehicle.service';
-import { Subscription, interval } from 'rxjs';
-import { startWith, switchMap } from 'rxjs/operators';
+import { Subscription } from 'rxjs';
 import { AlarmService } from '../../shared/alarm/alarm.service';
+import { LocationWebSocketService } from '../../shared/services/location-websocket.service';
 
 @Component({
   selector: 'app-admin-home',
@@ -15,30 +15,52 @@ import { AlarmService } from '../../shared/alarm/alarm.service';
   styleUrl: './admin-home.component.css',
   encapsulation: ViewEncapsulation.None
 })
-export class AdminHomeComponent implements OnInit {
+export class AdminHomeComponent implements OnInit, OnDestroy {
   @ViewChild(MapComponent) mapComponent!: MapComponent;
 
   vehicles: VehicleLocationDTO[] = [];
-  private pollingSubscription?: Subscription;
+  private fleetSub?: Subscription;
 
   constructor(
     private vehicleService: VehicleService,
+    private locationWs: LocationWebSocketService,
     private alarmService: AlarmService
   ) {}
 
   ngOnInit(): void {
-    this.pollingSubscription = interval(5000)
-      .pipe(
-        startWith(0),
-        switchMap(() => this.vehicleService.getActiveVehicles())
-      )
-      .subscribe({
-        next: (locations) => {
-          this.vehicles = locations;
-          this.checkPanicStatus(locations);
-        },
-        error: (err) => console.error('Error fetching vehicle locations:', err)
-      });
+    this.vehicleService.getActiveVehicles().subscribe({
+      next: (locations) => {
+        this.vehicles = locations;
+        this.checkPanicStatus(locations);
+        this.subscribeToFleetUpdates();
+      },
+      error: (err) => console.error('Error fetching vehicle locations:', err),
+    });
+  }
+
+  private subscribeToFleetUpdates(): void {
+    this.locationWs
+      .connect()
+      .then(() => {
+        this.fleetSub = this.locationWs.subscribeToFleet().subscribe({
+          next: (update) => {
+            this.vehicles = this.mergeVehicleUpdate(update);
+            this.checkPanicStatus(this.vehicles);
+          },
+          error: (err) => console.error('Fleet location subscription error:', err),
+        });
+      })
+      .catch((err) => console.error('Location WebSocket connect failed:', err));
+  }
+
+  private mergeVehicleUpdate(update: VehicleLocationDTO): VehicleLocationDTO[] {
+    const idx = this.vehicles.findIndex((v) => v.vehicleId === update.vehicleId);
+    if (idx >= 0) {
+      const merged = [...this.vehicles];
+      merged[idx] = { ...merged[idx], ...update };
+      return merged;
+    }
+    return [...this.vehicles, update];
   }
 
   private checkPanicStatus(locations: VehicleLocationDTO[]): void {
@@ -52,7 +74,9 @@ export class AdminHomeComponent implements OnInit {
     }
 
   ngOnDestroy(): void {
-    this.pollingSubscription?.unsubscribe();
+    this.fleetSub?.unsubscribe();
+    this.locationWs.unsubscribeFleet();
+    this.locationWs.disconnect();
   }
 
   handleMapClick(event: {address: string, lat: number, lng: number}): void {

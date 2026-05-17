@@ -4,8 +4,9 @@ import { AdminActiveRidesService } from '../service/active-rides/admin-active-ri
 import { ActiveRideDTO, ActiveRideDetailsDTO } from '../../shared/dtos/active-ride.dtos';
 import { MapComponent } from '../../shared/map/map';
 import { interval, Subscription, of } from 'rxjs';
-import { catchError, startWith, switchMap } from 'rxjs/operators';
+import { catchError, switchMap } from 'rxjs/operators';
 import { RideTrackingDTO } from '../../shared/dtos/ride-tracking.dtos';
+import { LocationWebSocketService } from '../../shared/services/location-websocket.service';
 
 @Component({
   selector: 'app-active-rides',
@@ -22,12 +23,14 @@ export class AdminActiveRidesComponent implements OnInit, OnDestroy {
   rideDetails: ActiveRideDetailsDTO | null = null;
   
   private detailsPollingSubscription?: Subscription;
+  private locationSub?: Subscription;
   
   isLoading = false;
   errorMessage: string | null = null;
 
   constructor(
     private adminActiveRidesService: AdminActiveRidesService,
+    private locationWs: LocationWebSocketService,
     private cdr: ChangeDetectorRef
   ) {}
 
@@ -37,6 +40,8 @@ export class AdminActiveRidesComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.stopDetailsPolling();
+    this.stopLocationSubscription();
+    this.locationWs.disconnect();
   }
 
   loadActiveRides(): void {
@@ -72,17 +77,35 @@ export class AdminActiveRidesComponent implements OnInit, OnDestroy {
 
   private collapseDetails(): void {
     this.stopDetailsPolling();
+    this.stopLocationSubscription();
     this.expandedRideId = null;
     this.rideDetails = null;
   }
 
   private startDetailsPolling(rideId: number): void {
-    this.detailsPollingSubscription = interval(2000)
+    this.adminActiveRidesService.getActiveRideDetails(rideId).subscribe({
+      next: (details) => {
+        this.rideDetails = details;
+        this.cdr.detectChanges();
+        if (this.mapComponent && details.currentLocation) {
+          this.mapComponent.updateCurrentLocation(details.currentLocation);
+        }
+        this.subscribeToRideLocation(rideId);
+      },
+      error: (error) => {
+        console.error('Error fetching ride details:', error);
+        if (error?.status === 404) {
+          this.collapseDetails();
+          this.loadActiveRides();
+        }
+      },
+    });
+
+    this.detailsPollingSubscription = interval(5000)
       .pipe(
-        startWith(0),
-        switchMap(() => this.adminActiveRidesService.getActiveRideDetails(rideId)
-          .pipe(
-            catchError(error => {
+        switchMap(() =>
+          this.adminActiveRidesService.getActiveRideDetails(rideId).pipe(
+            catchError((error) => {
               console.error('Error fetching ride details:', error);
               if (error?.status === 404) {
                 this.collapseDetails();
@@ -94,22 +117,45 @@ export class AdminActiveRidesComponent implements OnInit, OnDestroy {
         )
       )
       .subscribe((details) => {
-        if (details) {
-          this.rideDetails = details;
-          this.cdr.detectChanges();
-          
-          if (this.mapComponent && details.currentLocation) {
-            this.mapComponent.updateCurrentLocation(details.currentLocation);
-          }
-        }
+        if (!details || !this.rideDetails) return;
+
+        this.rideDetails.panicActivated = details.panicActivated;
+        this.rideDetails.panicActivatedAt = details.panicActivatedAt;
+        this.rideDetails.passengers = details.passengers;
+        this.cdr.detectChanges();
       });
   }
 
+  private subscribeToRideLocation(rideId: number): void {
+    this.stopLocationSubscription();
+    this.locationWs
+      .connect()
+      .then(() => {
+        this.locationSub = this.locationWs.subscribeToRide(rideId).subscribe({
+          next: (update) => {
+            if (!this.rideDetails || this.rideDetails.rideId !== update.rideId) return;
+
+            this.rideDetails.currentLocation = update.currentLocation;
+            this.mapComponent?.updateCurrentLocation(update.currentLocation);
+            this.cdr.detectChanges();
+          },
+          error: (err) => console.error('Ride location subscription error:', err),
+        });
+      })
+      .catch((err) => console.error('Location WebSocket connect failed:', err));
+  }
+
   private stopDetailsPolling(): void {
-    if (this.detailsPollingSubscription) {
-      this.detailsPollingSubscription.unsubscribe();
-      this.detailsPollingSubscription = undefined;
+    this.detailsPollingSubscription?.unsubscribe();
+    this.detailsPollingSubscription = undefined;
+  }
+
+  private stopLocationSubscription(): void {
+    if (this.expandedRideId) {
+      this.locationWs.unsubscribeRide(this.expandedRideId);
     }
+    this.locationSub?.unsubscribe();
+    this.locationSub = undefined;
   }
 
   isExpanded(rideId: number): boolean {

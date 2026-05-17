@@ -1,9 +1,11 @@
-import { Component, OnInit, ChangeDetectorRef, WritableSignal, signal } from '@angular/core';
+import { Component, OnInit, OnDestroy, ChangeDetectorRef, WritableSignal, signal } from '@angular/core';
+import { Subscription } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { Router, RouterModule } from '@angular/router';
 import { MapComponent } from '../../shared/map/map';
 import { VehicleService } from '../../shared/services/vehicle.service';
 import { VehicleLocationDTO } from '../../shared/models/vehicle.model';
+import { LocationWebSocketService } from '../../shared/services/location-websocket.service';
 import { RideFavoriteRoutesDTO } from '../../shared/dtos/ride.dtos';
 import { PassengerFavorite } from '../service/passenger-favorite/passenger-favorite';
 import { RideService, ScheduledRideDto } from '../../shared/services/ride.service';
@@ -23,9 +25,10 @@ import { ConfirmationPopupComponent } from '../../shared/popups/confirmation-pop
   templateUrl: './dashboard.component.html',
   styleUrl: './dashboard.component.css'
 })
-export class PassengerDashboardComponent implements OnInit {
+export class PassengerDashboardComponent implements OnInit, OnDestroy {
 
   vehicles: VehicleLocationDTO[] = [];
+  private fleetSub?: Subscription;
   
   scheduledRides: ScheduledRideDto[] = [];
   isLoadingScheduled = false;
@@ -41,11 +44,18 @@ export class PassengerDashboardComponent implements OnInit {
 
   constructor(
     private vehicleService: VehicleService,
+    private locationWs: LocationWebSocketService,
     private rideService: RideService,
     private cdr: ChangeDetectorRef,
     private router: Router,
     private passengerFavorite: PassengerFavorite
   ) {}
+
+  ngOnDestroy(): void {
+    this.fleetSub?.unsubscribe();
+    this.locationWs.unsubscribeFleet();
+    this.locationWs.disconnect();
+  }
 
   ngOnInit(): void {
     this.loadVehicles();
@@ -153,11 +163,34 @@ onCancelConfirmed(): void {
       next: (vehicles) => {
         this.vehicles = vehicles;
         this.cdr.markForCheck();
+        this.subscribeToFleetUpdates();
       },
       error: (err) => {
         console.error('Failed to load vehicles', err);
-      }
+      },
     });
+  }
+
+  private subscribeToFleetUpdates(): void {
+    this.locationWs
+      .connect()
+      .then(() => {
+        this.fleetSub = this.locationWs.subscribeToFleet().subscribe({
+          next: (update) => {
+            const idx = this.vehicles.findIndex((v) => v.vehicleId === update.vehicleId);
+            if (idx >= 0) {
+              const merged = [...this.vehicles];
+              merged[idx] = { ...merged[idx], ...update };
+              this.vehicles = merged;
+            } else {
+              this.vehicles = [...this.vehicles, update];
+            }
+            this.cdr.markForCheck();
+          },
+          error: (err) => console.error('Fleet location subscription error:', err),
+        });
+      })
+      .catch((err) => console.error('Location WebSocket connect failed:', err));
   }
 
 }

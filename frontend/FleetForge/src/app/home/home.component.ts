@@ -3,6 +3,7 @@ import { RouterModule } from '@angular/router';
 import { MapComponent } from '../shared/map/map';
 import { VehicleService } from '../shared/services/vehicle.service';
 import { VehicleLocationDTO } from '../shared/models/vehicle.model';
+import { LocationWebSocketService } from '../shared/services/location-websocket.service';
 import { PhotonFeature, PhotonService } from '../shared/services/photon.service';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -48,8 +49,11 @@ export class HomeComponent implements OnInit, OnDestroy {
   estimatedCost?: number;
 
 
+  private fleetSub?: Subscription;
+
   constructor(
     private vehicleService: VehicleService,
+    private locationWs: LocationWebSocketService,
     private photonService: PhotonService,
     private cdr: ChangeDetectorRef,
     private router: Router
@@ -67,6 +71,9 @@ export class HomeComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.subscriptions.forEach(sub => sub.unsubscribe());
+    this.fleetSub?.unsubscribe();
+    this.locationWs.unsubscribeFleet();
+    this.locationWs.disconnect();
     this.locationFields.forEach(field => field.searchSubject.complete());
   }
 
@@ -212,14 +219,36 @@ export class HomeComponent implements OnInit, OnDestroy {
   loadVehicles(): void {
     this.vehicleService.getActiveVehicles().subscribe({
       next: (vehicles) => {
-        this.vehicles = [...vehicles]; 
+        this.vehicles = [...vehicles];
         this.cdr.markForCheck();
-        console.log('Loaded vehicles:', this.vehicles);
+        this.subscribeToFleetUpdates();
       },
       error: (error) => {
         console.error('Error loading vehicles:', error);
-      }
+      },
     });
+  }
+
+  private subscribeToFleetUpdates(): void {
+    this.locationWs
+      .connect(false)
+      .then(() => {
+        this.fleetSub = this.locationWs.subscribeToFleet().subscribe({
+          next: (update) => {
+            const idx = this.vehicles.findIndex((v) => v.vehicleId === update.vehicleId);
+            if (idx >= 0) {
+              const merged = [...this.vehicles];
+              merged[idx] = { ...merged[idx], ...update };
+              this.vehicles = merged;
+            } else {
+              this.vehicles = [...this.vehicles, update];
+            }
+            this.cdr.markForCheck();
+          },
+          error: (err) => console.error('Fleet location subscription error:', err),
+        });
+      })
+      .catch((err) => console.error('Location WebSocket connect failed:', err));
   }
 
   addWaypoint(): void {

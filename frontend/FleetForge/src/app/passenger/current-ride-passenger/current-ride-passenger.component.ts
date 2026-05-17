@@ -6,8 +6,9 @@ import { CurrentRideComponent, ActionButton, CardInfo } from '../../shared/curre
 import { RideTrackingDTO } from '../../shared/dtos/ride-tracking.dtos';
 import { PassengerCurrentRide } from '../../passenger/service/passenger-current-ride/passenger-current-ride';
 import { interval, Subscription, of } from 'rxjs';
-import { catchError, startWith, switchMap } from 'rxjs/operators';
+import { catchError, switchMap } from 'rxjs/operators';
 import { RideService } from '../../shared/services/ride.service';
+import { LocationWebSocketService } from '../../shared/services/location-websocket.service';
 import { RideReviewService } from '../service/passenger-ride-review/ride-review.service';
 import { ConfirmationPopupComponent } from '../../shared/popups/confirmation-popup/confirmation-popup.component';
 import { NotificationPopupComponent } from '../../shared/popups/popup-dialog/notification-popup.component';
@@ -31,7 +32,8 @@ export class CurrentRidePassengerComponent implements OnInit, OnDestroy {
     { label: 'SOS', color: 'warn', action: 'sos' }
   ];
   
-  private trackingSub?: Subscription;
+  private statusPollSub?: Subscription;
+  private locationSub?: Subscription;
   
   showWrongWayModal: boolean = false;
   wrongWayReport: string = '';
@@ -54,6 +56,7 @@ export class CurrentRidePassengerComponent implements OnInit, OnDestroy {
   
   constructor(
     private passengerCurrentRideService: PassengerCurrentRide,
+    private locationWs: LocationWebSocketService,
     private rideService: RideService,
     private rideReviewService: RideReviewService,
     private router: Router,
@@ -61,18 +64,22 @@ export class CurrentRidePassengerComponent implements OnInit, OnDestroy {
   ) {}
     
   ngOnInit(): void {
-    this.startTrackingPoll();
+    this.loadActiveRide();
   }
 
   ngOnDestroy(): void {
     this.clearTracking();
   }
 
-  private clearTracking() {
-    if (this.trackingSub) {
-      this.trackingSub.unsubscribe();
-      this.trackingSub = undefined;
+  private clearTracking(): void {
+    this.statusPollSub?.unsubscribe();
+    this.statusPollSub = undefined;
+    this.locationSub?.unsubscribe();
+    this.locationSub = undefined;
+    if (this.rideData?.rideId) {
+      this.locationWs.unsubscribeRide(this.rideData.rideId);
     }
+    this.locationWs.disconnect();
   }
 
   get activeActionButtons(): ActionButton[] {
@@ -97,14 +104,86 @@ export class CurrentRidePassengerComponent implements OnInit, OnDestroy {
     }
   }
 
-  private startTrackingPoll(): void {
-    this.trackingSub = interval(1500)
+  private loadActiveRide(): void {
+    this.passengerCurrentRideService.getActiveTracking().subscribe({
+      next: (data) => this.applyRideSnapshot(data),
+      error: (err) => {
+        if (err?.status === 404) {
+          this.rideData = null;
+          this.cardInfo = null;
+          this.rideService.setActiveRide(null);
+          this.cdr.detectChanges();
+        }
+      },
+    });
+  }
+
+  private applyRideSnapshot(data: RideTrackingDTO | null): void {
+    if (!data) {
+      this.rideData = null;
+      this.cardInfo = null;
+      this.rideService.setActiveRide(null);
+      this.cdr.detectChanges();
+      return;
+    }
+
+    const previousRideId = this.rideData?.rideId;
+    this.rideData = data;
+    this.rideService.setActiveRide(this.rideData);
+    this.setCardInfoFromRide();
+    this.cdr.detectChanges();
+
+    if (this.rideData.currentLocation) {
+      this.currentRideComponent?.mapComponent?.updateCurrentLocation(
+        this.rideData.currentLocation
+      );
+    }
+
+    if (this.isCompleted() && !this.rideHasBeenRated) {
+      this.clearTracking();
+      this.showRatingModal = true;
+      return;
+    }
+
+    if (previousRideId !== data.rideId) {
+      if (previousRideId) {
+        this.locationWs.unsubscribeRide(previousRideId);
+      }
+      this.subscribeToRideLocation(data.rideId);
+    }
+
+    if (!this.statusPollSub) {
+      this.startStatusPoll();
+    }
+  }
+
+  private subscribeToRideLocation(rideId: number): void {
+    this.locationWs
+      .connect()
+      .then(() => {
+        this.locationSub?.unsubscribe();
+        this.locationSub = this.locationWs.subscribeToRide(rideId).subscribe({
+          next: (update) => {
+            if (!this.rideData || this.rideData.rideId !== update.rideId) return;
+
+            this.rideData.currentLocation = update.currentLocation;
+            this.currentRideComponent?.mapComponent?.updateCurrentLocation(
+              update.currentLocation
+            );
+            this.cdr.detectChanges();
+          },
+          error: (err) => console.error('Ride location subscription error:', err),
+        });
+      })
+      .catch((err) => console.error('Location WebSocket connect failed:', err));
+  }
+
+  private startStatusPoll(): void {
+    this.statusPollSub = interval(5000)
       .pipe(
-        startWith(0),
-        switchMap(() => this.passengerCurrentRideService.getActiveTracking()
-          .pipe(
-            catchError(err => {
-              // If no active ride (404), clear state; keep polling.
+        switchMap(() =>
+          this.passengerCurrentRideService.getActiveTracking().pipe(
+            catchError((err) => {
               if (err?.status === 404) {
                 this.rideData = null;
                 this.cardInfo = null;
@@ -118,28 +197,25 @@ export class CurrentRidePassengerComponent implements OnInit, OnDestroy {
         )
       )
       .subscribe((data) => {
-        if (!data) {
-          this.rideData = null;
-          this.cardInfo = null;
-          this.rideService.setActiveRide(null);
-          this.cdr.detectChanges();
-          return;
-        }
-        this.rideData = data;
-        this.rideService.setActiveRide(this.rideData);
-        this.setCardInfoFromRide();
+        if (!data) return;
 
-        this.cdr.detectChanges();
-
-        if (this.rideData?.currentLocation) {
-          this.currentRideComponent?.mapComponent?.updateCurrentLocation(this.rideData.currentLocation);
+        const status = data.status;
+        const panicActivated = data.panicActivated;
+        if (this.rideData) {
+          this.rideData.status = status;
+          this.rideData.panicActivated = panicActivated;
+          if (data.driver) {
+            this.rideData.driver = data.driver;
+          }
+          this.setCardInfoFromRide();
         }
-        
+
         if (this.isCompleted() && !this.rideHasBeenRated) {
-          this.trackingSub?.unsubscribe();
-          this.trackingSub = undefined;
+          this.clearTracking();
           this.showRatingModal = true;
         }
+
+        this.cdr.detectChanges();
       });
   }
 

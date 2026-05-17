@@ -10,6 +10,9 @@ import { RideService } from '../../shared/services/ride.service';
 
 import { DriverCurrentRide } from '../../driver/service/driver-current-ride/driver-current-ride';
 import { RideStartResponseDTO } from '../../shared/dtos/ride.dtos';
+import { LocationWebSocketService } from '../../shared/services/location-websocket.service';
+import { computeAzimuth } from '../../shared/utils/bearing.util';
+import { GeoPoint } from '../../shared/models/vehicle.model';
 
 @Component({
   selector: 'app-current-ride-driver',
@@ -42,14 +45,15 @@ export class CurrentRideDriverComponent implements OnInit, OnDestroy {
   private routeCoordinates: Array<{latitude: number, longitude: number}> = [];
   private currentCoordinateIndex: number = 0;
   private rideStarted: boolean = false;
+  private lastCoord: GeoPoint | null = null;
 
 
   constructor(
     private driverCurrentRideService: DriverCurrentRide,
+    private locationWs: LocationWebSocketService,
     private cdr: ChangeDetectorRef,
     private router: Router,
     private rideService: RideService,
-
   ) {
   }
 
@@ -60,6 +64,7 @@ export class CurrentRideDriverComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.clearTracking();
+    this.locationWs.disconnect();
   }
 
   onRouteCoordinatesReceived(coords: Array<{ latitude: number; longitude: number }>): void {
@@ -72,13 +77,19 @@ export class CurrentRideDriverComponent implements OnInit, OnDestroy {
     this.clearTracking();
     if (!this.rideData) return;
 
-    if (this.rideData.status === 'ACCEPTED') {
-      this.startApproachToPickupSimulation();
-    }
+    this.locationWs.connect().then(() => {
+      if (!this.rideData) return;
 
-    if (this.rideData.status === 'IN_PROGRESS') {
-      this.startRideSimulation();
-    }
+      if (this.rideData.status === 'ACCEPTED') {
+        this.startApproachToPickupSimulation();
+      }
+
+      if (this.rideData.status === 'IN_PROGRESS') {
+        this.startRideSimulation();
+      }
+    }).catch((err) =>
+      console.error('Location WebSocket connect failed:', err)
+    );
   }
 
   private startApproachToPickupSimulation(): void {
@@ -140,9 +151,17 @@ export class CurrentRideDriverComponent implements OnInit, OnDestroy {
   private sendLocationUpdate(coord: { latitude: number; longitude: number }): void {
     if (!this.rideData) return;
 
-    this.driverCurrentRideService.updateLocation({
-      currentLocation: { latitude: coord.latitude, longitude: coord.longitude }
-    }).subscribe();
+    const azimuth = this.lastCoord
+      ? computeAzimuth(this.lastCoord, coord)
+      : 0;
+    const currentLocation: GeoPoint = {
+      latitude: coord.latitude,
+      longitude: coord.longitude,
+      azimuth,
+    };
+    this.lastCoord = currentLocation;
+
+    this.locationWs.sendDriverLocation({ currentLocation });
   }
 
   private clearTracking(): void {
@@ -359,6 +378,7 @@ export class CurrentRideDriverComponent implements OnInit, OnDestroy {
       .subscribe({
         next: (data) => {
           this.rideData = data;
+          this.lastCoord = data?.currentLocation ?? null;
 
           this.setCardInfoFromRide();
 
@@ -370,9 +390,11 @@ export class CurrentRideDriverComponent implements OnInit, OnDestroy {
             this.currentRideComponent?.mapComponent?.updateCurrentLocation(this.rideData.currentLocation);
           }
 
-          // Log again after change detection
-          setTimeout(() => {
-          }, 100);
+          if (this.rideData) {
+            this.locationWs.connect().catch((err) =>
+              console.error('Location WebSocket connect failed:', err)
+            );
+          }
         },
         error: (err) => {
           this.isLoading = false;
