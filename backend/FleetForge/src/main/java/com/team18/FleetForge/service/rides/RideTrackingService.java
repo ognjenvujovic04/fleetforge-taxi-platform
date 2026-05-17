@@ -5,6 +5,8 @@ import com.team18.FleetForge.dto.ride.reports.InconsistencyReportDTO;
 import com.team18.FleetForge.dto.ride.reports.InconsistencyReportResponseDTO;
 import com.team18.FleetForge.dto.ride.view.DriverLocationUpdateRequestDTO;
 import com.team18.FleetForge.dto.ride.view.DriverLocationUpdateResponseDTO;
+import com.team18.FleetForge.dto.ride.view.DriverLocationUpdateResult;
+import com.team18.FleetForge.util.LocationUtils;
 import com.team18.FleetForge.dto.ride.view.RideTrackingDTO;
 import com.team18.FleetForge.model.ride.GeoPoint;
 import com.team18.FleetForge.model.enums.Role;
@@ -70,6 +72,18 @@ public class RideTrackingService {
     public DriverLocationUpdateResponseDTO updateDriverLocation(
             Long driverId,
             DriverLocationUpdateRequestDTO request) {
+        DriverLocationUpdateResult result = persistDriverLocation(driverId, request);
+
+        return DriverLocationUpdateResponseDTO.builder()
+                .message("Driver location updated successfully")
+                .updatedAt(result.getUpdatedAt())
+                .build();
+    }
+
+    @Transactional
+    public DriverLocationUpdateResult persistDriverLocation(
+            Long driverId,
+            DriverLocationUpdateRequestDTO request) {
         log.info("Updating location for driver ID: {}", driverId);
 
         List<Ride> activeRides = rideRepository.findActiveRidesByDriverId(driverId);
@@ -81,27 +95,45 @@ public class RideTrackingService {
         activeRides.sort((r1, r2) -> r1.getStartTime().compareTo(r2.getStartTime()));
         Ride ride = activeRides.get(0);
         Driver driver = ride.getDriver();
+
+        GeoPoint incoming = request.getCurrentLocation();
+        GeoPoint previousLocation = driver.getCurrentLocation();
+        Double azimuth = resolveAzimuth(incoming, previousLocation);
+
         GeoPoint newLocation = new GeoPoint(
-                request.getCurrentLocation().getLatitude(),
-                request.getCurrentLocation().getLongitude()
+                incoming.getLatitude(),
+                incoming.getLongitude(),
+                azimuth
         );
         driver.setCurrentLocation(newLocation);
-
         driverRepository.save(driver);
 
-        // Save ride track point
+        LocalDateTime updatedAt = LocalDateTime.now();
+
         RideLocation trackPoint = new RideLocation();
         trackPoint.setRide(ride);
         trackPoint.setLatitude(newLocation.getLatitude());
         trackPoint.setLongitude(newLocation.getLongitude());
-        trackPoint.setRecordedAt(LocalDateTime.now());
+        trackPoint.setAzimuth(azimuth);
+        trackPoint.setRecordedAt(updatedAt);
         rideLocationRepository.save(trackPoint);
 
-
-        return DriverLocationUpdateResponseDTO.builder()
-                .message("Driver location updated successfully")
-                .updatedAt(LocalDateTime.now())
+        return DriverLocationUpdateResult.builder()
+                .rideId(ride.getId())
+                .driverId(driverId)
+                .currentLocation(newLocation)
+                .updatedAt(updatedAt)
                 .build();
+    }
+
+    private Double resolveAzimuth(GeoPoint incoming, GeoPoint previousLocation) {
+        if (incoming.getAzimuth() != null) {
+            return incoming.getAzimuth();
+        }
+        if (previousLocation != null) {
+            return LocationUtils.computeAzimuth(previousLocation, incoming);
+        }
+        return 0.0;
     }
 
 

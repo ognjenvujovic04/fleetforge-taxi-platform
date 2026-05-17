@@ -45,6 +45,14 @@ public class VehicleServiceImpl implements VehicleService {
     }
 
     @Override
+    public Optional<VehicleLocationDTO> getActiveVehicleLocationForDriver(Long driverId) {
+        return driverRepository.findById(driverId)
+                .filter(Driver::isActive)
+                .filter(driver -> driver.getVehicle() != null)
+                .map(this::mapDriverToVehicleLocationDTO);
+    }
+
+    @Override
     public Vehicle findById(Long id) {
         return vehicleRepo.findById(id).orElse(null);
     }
