@@ -11,13 +11,22 @@
   border-radius: 8px;
 }
 
-.car-icon {
-  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.3));
-  transition: transform 0.2s;
+.taxi-marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.car-icon:hover {
-  transform: scale(1.2);
+.taxi-marker-img {
+  display: block;
+  transform-origin: center center;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.3));
+}
+
+:host ::ng-deep .car-marker-icon,
+:host ::ng-deep .current-location-marker {
+  background: transparent !important;
+  border: none !important;
 }
 
 .car-marker-icon {

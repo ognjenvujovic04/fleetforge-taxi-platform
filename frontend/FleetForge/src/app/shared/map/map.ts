@@ -8,7 +8,13 @@ import { environment } from '../../../environments/environment';
 import { RoutingService } from './service/routing.service';
 import { Observable } from 'rxjs';
 import { RideService } from '../services/ride.service';
+import { GeoPoint } from '../models/geopoint.model';
 
+interface TaxiMarkerMeta {
+  iconUrl: string;
+  size: number;
+  azimuth: number;
+}
 
 @Component({
   selector: 'app-map',
@@ -17,6 +23,10 @@ import { RideService } from '../services/ride.service';
   standalone: true
 })
 export class MapComponent implements AfterViewInit, OnDestroy {
+  private static readonly YELLOW_TAXI_ICON = '/yellow-taxi-icon.png';
+  private static readonly WHITE_TAXI_ICON = '/white-taxi-icon.png';
+  private static readonly DEFAULT_TAXI_SIZE = 40;
+
   private _vehicles: VehicleLocationDTO[] = [];
   private _currentRide: RideTrackingDTO | null = null;
   private _staticRoute: { pickup: [number, number]; dropoff: [number, number]; waypoints?: [number, number][] } | null = null;
@@ -104,16 +114,79 @@ export class MapComponent implements AfterViewInit, OnDestroy {
     }
   }
 
-  private updateMarkerSizes(): void {
+  private getTaxiIconSize(): number {
+    if (!this.map) {
+      return MapComponent.DEFAULT_TAXI_SIZE;
+    }
     const zoom = this.map.getZoom();
-    const iconSize = 30 + (zoom - 10) * 3;
+    return 30 + (zoom - 10) * 3;
+  }
+
+  private buildTaxiIconHtml(iconUrl: string, size: number, azimuth = 0): string {
+    return `
+      <div class="taxi-marker" style="width: ${size}px; height: ${size}px;">
+        <img class="taxi-marker-img" src="${iconUrl}" alt="taxi"
+          style="width: ${size}px; height: ${size}px; transform: rotate(${azimuth}deg);" />
+      </div>
+    `;
+  }
+
+  private createTaxiDivIcon(
+    iconUrl: string,
+    size: number,
+    azimuth = 0,
+    className = 'car-marker-icon'
+  ): L.DivIcon {
+    return L.divIcon({
+      html: this.buildTaxiIconHtml(iconUrl, size, azimuth),
+      className,
+      iconSize: [size, size],
+      iconAnchor: [size / 2, size / 2],
+      popupAnchor: [0, -size / 2],
+    });
+  }
+
+  private setTaxiMarkerMeta(marker: L.Marker, meta: TaxiMarkerMeta): void {
+    (marker as L.Marker & { taxiMeta?: TaxiMarkerMeta }).taxiMeta = meta;
+  }
+
+  private getTaxiMarkerMeta(marker: L.Marker): TaxiMarkerMeta | undefined {
+    return (marker as L.Marker & { taxiMeta?: TaxiMarkerMeta }).taxiMeta;
+  }
+
+  private applyTaxiMarkerIcon(
+    marker: L.Marker,
+    iconUrl: string,
+    size: number,
+    azimuth: number,
+    className = 'car-marker-icon'
+  ): void {
+    this.setTaxiMarkerMeta(marker, { iconUrl, size, azimuth });
+    marker.setIcon(this.createTaxiDivIcon(iconUrl, size, azimuth, className));
+  }
+
+  private updateMarkerSizes(): void {
+    const iconSize = this.getTaxiIconSize();
 
     this.vehicleMarkers.forEach(marker => {
-      const icon = marker.getIcon() as L.DivIcon;
-      icon.options.iconSize = [iconSize, iconSize];
-      icon.options.iconAnchor = [iconSize / 2, iconSize / 2];
-      marker.setIcon(icon);
+      const meta = this.getTaxiMarkerMeta(marker);
+      if (meta) {
+        this.applyTaxiMarkerIcon(marker, meta.iconUrl, iconSize, meta.azimuth);
+      }
     });
+
+    if (this.currentLocationMarker) {
+      const meta = this.getTaxiMarkerMeta(this.currentLocationMarker);
+      if (meta) {
+        this.applyTaxiMarkerIcon(
+          this.currentLocationMarker,
+          meta.iconUrl,
+          iconSize,
+          meta.azimuth,
+          'current-location-marker'
+        );
+      }
+    }
   }
 
   ngAfterViewInit(): void {
@@ -265,30 +338,36 @@ export class MapComponent implements AfterViewInit, OnDestroy {
     this.markers.push(marker);
   }
 
-  private updateCurrentLocationMarker(location: {latitude: number, longitude: number}): void {
+  private updateCurrentLocationMarker(location: GeoPoint): void {
+    const azimuth = location.azimuth ?? 0;
+    const size = this.getTaxiIconSize();
+
     if (this.currentLocationMarker) {
       this.currentLocationMarker.setLatLng([location.latitude, location.longitude]);
+      this.applyTaxiMarkerIcon(
+        this.currentLocationMarker,
+        MapComponent.WHITE_TAXI_ICON,
+        size,
+        azimuth,
+        'current-location-marker'
+      );
     } else {
-      const carIconHtml = `
-        <div style="background: #FF9900; border-radius: 50%; width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 8px rgba(0,0,0,0.3);">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="white" xmlns="http://www.w3.org/2000/svg">
-            <path d="M18.92 6.01C18.72 5.42 18.16 5 17.5 5h-11c-.66 0-1.21.42-1.42 1.01L3 12v8c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h12v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-8l-2.08-5.99zM6.85 7h10.29l1.08 3.11H5.77L6.85 7zM19 17H5v-5h14v5z"/>
-            <circle cx="7.5" cy="14.5" r="1.5"/>
-            <circle cx="16.5" cy="14.5" r="1.5"/>
-          </svg>
-        </div>
-      `;
-
-      const carIcon = L.divIcon({
-        html: carIconHtml,
-        className: 'current-location-marker',
-        iconSize: [40, 40],
-        iconAnchor: [20, 20]
-      });
+      const carIcon = this.createTaxiDivIcon(
+        MapComponent.WHITE_TAXI_ICON,
+        size,
+        azimuth,
+        'current-location-marker'
+      );
 
       this.currentLocationMarker = L.marker([location.latitude, location.longitude], { icon: carIcon })
         .addTo(this.map)
-        .bindPopup('Current Location');
+        .bindPopup('Driver');
+
+      this.setTaxiMarkerMeta(this.currentLocationMarker, {
+        iconUrl: MapComponent.WHITE_TAXI_ICON,
+        size,
+        azimuth,
+      });
     }
   }
 
@@ -341,7 +420,7 @@ export class MapComponent implements AfterViewInit, OnDestroy {
     this.routeControl.setWaypoints(waypoints);
   }
 
-  updateCurrentLocation(location: { latitude: number; longitude: number }): void {
+  updateCurrentLocation(location: GeoPoint): void {
     if (!this._currentRide || !this.map) return;
 
     this.updateCurrentLocationMarker(location);
@@ -505,29 +584,44 @@ export class MapComponent implements AfterViewInit, OnDestroy {
     const isAvailable = vehicle.isAvailable;
     const isPanic = vehicle.panicActivated === true;
 
-    let html = '';
+    let carIcon: L.DivIcon;
     let iconSize: [number, number] = [40, 40];
 
     if (isPanic) {
-      html = `<div class="sos-marker-container" style="width: 45px; height: 45px;">SOS</div>`;
+      const html = `<div class="sos-marker-container" style="width: 45px; height: 45px;">SOS</div>`;
       iconSize = [45, 45];
+      carIcon = L.divIcon({
+        html,
+        className: 'sos-icon-wrapper',
+        iconSize,
+        iconAnchor: [iconSize[0] / 2, iconSize[1] / 2],
+        popupAnchor: [0, -20],
+      });
     } else {
-      const iconUrl = isAvailable ? '/green-car-icon.svg' : '/red-car-icon.svg';
-      html = `<img src="${iconUrl}" alt="vehicle" style="width: 40px; height: 40px;">`;
+      const iconUrl = isAvailable
+        ? MapComponent.YELLOW_TAXI_ICON
+        : MapComponent.WHITE_TAXI_ICON;
+      const azimuth = vehicle.currentLocation.azimuth ?? 0;
+      const size = this.getTaxiIconSize();
+      carIcon = this.createTaxiDivIcon(iconUrl, size, azimuth);
+      iconSize = [size, size];
     }
-
-    const carIcon = L.divIcon({
-      html: html,
-      className: isPanic ? 'sos-icon-wrapper' : 'car-marker-icon',
-      iconSize: iconSize,
-      iconAnchor: [iconSize[0] / 2, iconSize[1] / 2],
-      popupAnchor: [0, -20],
-    });
 
     const marker = L.marker([latitude, longitude], {
       icon: carIcon,
       zIndexOffset: isPanic ? 1000 : 0
     }).addTo(this.map);
+
+    if (!isPanic) {
+      const iconUrl = isAvailable
+        ? MapComponent.YELLOW_TAXI_ICON
+        : MapComponent.WHITE_TAXI_ICON;
+      this.setTaxiMarkerMeta(marker, {
+        iconUrl,
+        size: iconSize[0],
+        azimuth: vehicle.currentLocation.azimuth ?? 0,
+      });
+    }
 
     if (isPanic && vehicle.rideId) {
       marker.on('click', (e) => {
