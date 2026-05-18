@@ -1,7 +1,10 @@
 package com.ognjen.fleetforge.utils;
 
 import android.content.Context;
+import android.graphics.drawable.Drawable;
 import android.util.Log;
+
+import androidx.core.content.ContextCompat;
 
 import org.osmdroid.util.GeoPoint;
 import org.osmdroid.views.MapView;
@@ -29,6 +32,9 @@ public class MapManager {
     // Store markers so we can clear them later
     private List<Marker> vehicleMarkers = new ArrayList<>();
     private final Map<Long, Marker> vehicleMarkersById = new HashMap<>();
+
+    private static final int YELLOW_TAXI_ICON = R.drawable.yellow_taxi_icon;
+    private static final int WHITE_TAXI_ICON = R.drawable.white_taxi_icon;
 
     public MapManager(MapView mapView, Context context) {
         this.mapView = mapView;
@@ -63,34 +69,64 @@ public class MapManager {
                 vehicle.getCurrentLocation().getLongitude()
         );
 
+        int iconResId = Boolean.TRUE.equals(vehicle.getIsAvailable())
+                ? YELLOW_TAXI_ICON
+                : WHITE_TAXI_ICON;
+
         Marker marker = vehicleMarkersById.get(vehicle.getVehicleId());
         if (marker == null) {
             marker = new Marker(mapView);
             marker.setTitle(vehicle.getModel());
             marker.setSnippet("Type: " + vehicle.getVehicleType());
-            marker.setIcon(context.getResources().getDrawable(
-                    Boolean.TRUE.equals(vehicle.getIsAvailable())
-                            ? R.drawable.ic_taxi_available
-                            : R.drawable.ic_taxi_occupied
-            ));
+            applyTaxiIcon(marker, iconResId);
             mapView.getOverlays().add(marker);
             vehicleMarkers.add(marker);
             vehicleMarkersById.put(vehicle.getVehicleId(), marker);
         } else {
-            if (Boolean.TRUE.equals(vehicle.getIsAvailable())) {
-                marker.setIcon(context.getResources().getDrawable(R.drawable.ic_taxi_available));
-            } else {
-                marker.setIcon(context.getResources().getDrawable(R.drawable.ic_taxi_occupied));
-            }
+            applyTaxiIcon(marker, iconResId);
         }
 
         marker.setPosition(point);
-        Double azimuth = vehicle.getCurrentLocation().getAzimuth();
+        applyAzimuth(marker, vehicle.getCurrentLocation().getAzimuth());
+        mapView.invalidate();
+    }
+
+    /**
+     * Creates or updates the white taxi marker for an active ride driver (faces north at 0°).
+     */
+    public Marker updateActiveRideDriverMarker(
+            Marker existing,
+            com.ognjen.fleetforge.model.GeoPoint location
+    ) {
+        if (location == null) {
+            return existing;
+        }
+
+        GeoPoint position = new GeoPoint(location.getLatitude(), location.getLongitude());
+        Marker marker = existing;
+        if (marker == null) {
+            marker = new Marker(mapView);
+            marker.setTitle("Driver Location");
+            applyTaxiIcon(marker, WHITE_TAXI_ICON);
+            mapView.getOverlays().add(marker);
+        }
+
+        marker.setPosition(position);
+        applyAzimuth(marker, location.getAzimuth());
+        mapView.invalidate();
+        return marker;
+    }
+
+    private void applyTaxiIcon(Marker marker, int iconResId) {
+        Drawable icon = ContextCompat.getDrawable(context, iconResId);
+        marker.setIcon(icon);
+        marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER);
+    }
+
+    private void applyAzimuth(Marker marker, Double azimuth) {
         if (azimuth != null) {
             marker.setRotation(azimuth.floatValue());
         }
-
-        mapView.invalidate();
     }
 
     public void clearVehicleMarkers() {

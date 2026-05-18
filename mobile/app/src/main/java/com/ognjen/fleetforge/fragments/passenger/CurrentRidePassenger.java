@@ -452,28 +452,10 @@ public class CurrentRidePassenger extends Fragment {
     private void updateDriverCarMarker() {
         if (currentRide == null || currentRide.getCurrentLocation() == null) return;
 
-        GeoPoint currentLocation = currentRide.getCurrentLocation();
-        org.osmdroid.util.GeoPoint newPosition = new org.osmdroid.util.GeoPoint(
-                currentLocation.getLatitude(),
-                currentLocation.getLongitude()
+        driverCarMarker = mapManager.updateActiveRideDriverMarker(
+                driverCarMarker,
+                currentRide.getCurrentLocation()
         );
-
-        if (driverCarMarker == null) {
-            driverCarMarker = mapManager.addMarker(
-                    currentLocation.getLatitude(),
-                    currentLocation.getLongitude(),
-                    "Driver Location",
-                    R.drawable.ic_current_taxi
-            );
-        } else {
-            driverCarMarker.setPosition(newPosition);
-        }
-
-        if (currentLocation.getAzimuth() != null) {
-            driverCarMarker.setRotation(currentLocation.getAzimuth().floatValue());
-        }
-
-        mapView.invalidate();
     }
 
     private void updateDistanceAndTime() {
