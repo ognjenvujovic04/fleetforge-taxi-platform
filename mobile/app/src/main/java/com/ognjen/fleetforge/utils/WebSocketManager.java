@@ -11,10 +11,16 @@ import com.ognjen.fleetforge.BuildConfig;
 import com.ognjen.fleetforge.dtos.ChatMessageResponseDTO;
 import com.ognjen.fleetforge.dtos.NotificationDTO;
 import com.ognjen.fleetforge.dtos.SendMessageDTO;
+import com.ognjen.fleetforge.dtos.location.DriverLocationUpdateMessage;
+import com.ognjen.fleetforge.dtos.location.RideLocationUpdateMessage;
+import com.ognjen.fleetforge.model.VehicleLocation;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
 
 import io.reactivex.android.schedulers.AndroidSchedulers;
 import io.reactivex.disposables.CompositeDisposable;
@@ -32,6 +38,10 @@ public class WebSocketManager {
     private static final String serverUrl = "ws://" + BuildConfig.IP_ADDR + ":8080/ws/websocket";
 
     private CompositeDisposable compositeDisposable;
+    private CompositeDisposable locationDisposables;
+
+    private final Map<Long, Disposable> rideLocationSubscriptions = new HashMap<>();
+    private Disposable fleetSubscription;
 
     private MutableLiveData<NotificationDTO> notificationData = new MutableLiveData<>();
 
@@ -43,6 +53,7 @@ public class WebSocketManager {
 
     private WebSocketManager() {
         compositeDisposable = new CompositeDisposable();
+        locationDisposables = new CompositeDisposable();
         stomp = Stomp.over(Stomp.ConnectionProvider.OKHTTP, serverUrl);
 
         gson = new GsonBuilder()
@@ -82,8 +93,25 @@ public class WebSocketManager {
         }
 
         List<StompHeader> headers = new ArrayList<>();
-        headers.add(new StompHeader("Authorization", "Bearer " + jwtToken));
+        if (jwtToken != null && !jwtToken.isEmpty()) {
+            headers.add(new StompHeader("Authorization", "Bearer " + jwtToken));
+        }
 
+        connectInternal(headers);
+    }
+
+    /**
+     * Anonymous STOMP connect for public fleet map (no JWT).
+     */
+    public void connectAnonymous() {
+        if (isConnected) {
+            connectionStatus.postValue(true);
+            return;
+        }
+        connectInternal(new ArrayList<>());
+    }
+
+    private void connectInternal(List<StompHeader> headers) {
         stomp.connect(headers);
 
         Disposable lifecycle = stomp.lifecycle()
@@ -109,6 +137,99 @@ public class WebSocketManager {
                 });
 
         compositeDisposable.add(lifecycle);
+    }
+
+    public void sendDriverLocation(DriverLocationUpdateMessage message) {
+        if (!isConnected || message == null) {
+            Log.w(TAG, "Cannot send driver location: not connected");
+            return;
+        }
+
+        String jsonMessage = gson.toJson(message);
+
+        stomp.send("/app/location/driver-update", jsonMessage)
+                .subscribeOn(Schedulers.io())
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe(() -> Log.d(TAG, "Driver location sent via WebSocket"),
+                        throwable -> Log.e(TAG, "Error sending driver location", throwable));
+    }
+
+    public void subscribeToRideLocation(long rideId, Consumer<RideLocationUpdateMessage> callback) {
+        unsubscribeRideLocation(rideId);
+
+        String topicPath = "/topic/rides/" + rideId + "/location";
+        Log.d(TAG, "Subscribing to ride location: " + topicPath);
+
+        Disposable subscription = stomp.topic(topicPath)
+                .subscribeOn(Schedulers.io())
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe(topicMessage -> {
+                    try {
+                        RideLocationUpdateMessage update = gson.fromJson(
+                                topicMessage.getPayload(),
+                                RideLocationUpdateMessage.class
+                        );
+                        if (update != null && callback != null) {
+                            callback.accept(update);
+                        }
+                    } catch (Exception e) {
+                        Log.e(TAG, "Error parsing ride location update", e);
+                    }
+                }, throwable -> Log.e(TAG, "Error subscribing to ride location", throwable));
+
+        rideLocationSubscriptions.put(rideId, subscription);
+        locationDisposables.add(subscription);
+    }
+
+    public void unsubscribeRideLocation(long rideId) {
+        Disposable subscription = rideLocationSubscriptions.remove(rideId);
+        if (subscription != null && !subscription.isDisposed()) {
+            subscription.dispose();
+        }
+    }
+
+    public void subscribeToFleet(Consumer<VehicleLocation> callback) {
+        unsubscribeFleet();
+
+        String topicPath = "/topic/fleet/vehicles";
+        Log.d(TAG, "Subscribing to fleet: " + topicPath);
+
+        fleetSubscription = stomp.topic(topicPath)
+                .subscribeOn(Schedulers.io())
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe(topicMessage -> {
+                    try {
+                        VehicleLocation update = gson.fromJson(
+                                topicMessage.getPayload(),
+                                VehicleLocation.class
+                        );
+                        if (update != null && callback != null) {
+                            callback.accept(update);
+                        }
+                    } catch (Exception e) {
+                        Log.e(TAG, "Error parsing fleet location update", e);
+                    }
+                }, throwable -> Log.e(TAG, "Error subscribing to fleet", throwable));
+
+        locationDisposables.add(fleetSubscription);
+    }
+
+    public void unsubscribeFleet() {
+        if (fleetSubscription != null && !fleetSubscription.isDisposed()) {
+            fleetSubscription.dispose();
+        }
+        fleetSubscription = null;
+    }
+
+    private void clearLocationSubscriptions() {
+        for (Long rideId : new ArrayList<>(rideLocationSubscriptions.keySet())) {
+            unsubscribeRideLocation(rideId);
+        }
+        unsubscribeFleet();
+        if (locationDisposables != null) {
+            locationDisposables.clear();
+            locationDisposables = new CompositeDisposable();
+        }
     }
 
     public void subscribeToNotifications() {
@@ -201,6 +322,7 @@ public class WebSocketManager {
     }
 
     public void disconnect() {
+        clearLocationSubscriptions();
         if (stomp != null && isConnected) {
             stomp.disconnect();
         }

@@ -18,6 +18,7 @@ import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.lifecycle.Observer;
 import androidx.cardview.widget.CardView;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -37,6 +38,7 @@ import com.ognjen.fleetforge.api.RetrofitClient;
 import com.ognjen.fleetforge.dtos.photon.PhotonResponse;
 import com.ognjen.fleetforge.model.VehicleLocation;
 import com.ognjen.fleetforge.utils.MapManager;
+import com.ognjen.fleetforge.utils.WebSocketManager;
 import com.ognjen.fleetforge.viewmodels.UnregisteredHomeViewModel;
 
 import java.io.IOException;
@@ -61,6 +63,10 @@ public class UnregisteredFragment extends Fragment {
     private TextView tvDistance, tvDuration, tvPrice;
 
     private UnregisteredHomeViewModel viewModel;
+    private WebSocketManager webSocketManager;
+    private final List<VehicleLocation> fleetVehicles = new ArrayList<>();
+    private boolean fleetWebSocketConnectedByFragment;
+    private boolean fleetSubscribed;
 
     private Handler searchHandler = new Handler(Looper.getMainLooper());
     private Runnable searchRunnable;
@@ -102,6 +108,7 @@ public class UnregisteredFragment extends Fragment {
 
         mapManager = new MapManager(mapView, requireContext());
         mapManager.centerOnDefault();
+        webSocketManager = WebSocketManager.getInstance();
 
         observeViewModel();
         setupAutocomplete(startLocation);
@@ -334,11 +341,11 @@ public class UnregisteredFragment extends Fragment {
                     public void onResponse(Call<List<VehicleLocation>> call,
                                            Response<List<VehicleLocation>> response) {
                         if (response.isSuccessful() && response.body() != null) {
-                            List<VehicleLocation> vehicles = response.body();
-                            Log.d(TAG, "Vehicles loaded successfuly"+ vehicles.size());
-
-                            mapManager.displayVehicles(vehicles);
-
+                            fleetVehicles.clear();
+                            fleetVehicles.addAll(response.body());
+                            Log.d(TAG, "Vehicles loaded successfully: " + fleetVehicles.size());
+                            mapManager.displayVehicles(fleetVehicles);
+                            subscribeToFleetUpdates();
                         } else {
                             Log.e(TAG, "Failed to load vehicles. Response code: " + response.code());
                             showError("Failed to load vehicles");
@@ -351,6 +358,84 @@ public class UnregisteredFragment extends Fragment {
                         showError("Network error: " + t.getMessage());
                     }
                 });
+    }
+
+    private void subscribeToFleetUpdates() {
+        if (fleetSubscribed) {
+            return;
+        }
+
+        if (!webSocketManager.isConnected()) {
+            webSocketManager.connectAnonymous();
+            fleetWebSocketConnectedByFragment = true;
+        }
+
+        if (webSocketManager.isConnected()) {
+            fleetSubscribed = true;
+            webSocketManager.subscribeToFleet(this::onFleetLocationUpdate);
+            return;
+        }
+
+        Observer<Boolean> connectionObserver = new Observer<Boolean>() {
+            @Override
+            public void onChanged(Boolean connected) {
+                if (Boolean.TRUE.equals(connected) && !fleetSubscribed) {
+                    webSocketManager.getConnectionStatus().removeObserver(this);
+                    fleetSubscribed = true;
+                    webSocketManager.subscribeToFleet(UnregisteredFragment.this::onFleetLocationUpdate);
+                }
+            }
+        };
+        webSocketManager.getConnectionStatus().observe(getViewLifecycleOwner(), connectionObserver);
+    }
+
+    private void onFleetLocationUpdate(VehicleLocation update) {
+        if (update == null || update.getVehicleId() == null) {
+            return;
+        }
+
+        int index = -1;
+        for (int i = 0; i < fleetVehicles.size(); i++) {
+            if (update.getVehicleId().equals(fleetVehicles.get(i).getVehicleId())) {
+                index = i;
+                break;
+            }
+        }
+
+        if (index >= 0) {
+            mergeVehicleUpdate(fleetVehicles.get(index), update);
+        } else {
+            fleetVehicles.add(update);
+        }
+
+        mapManager.updateVehicleLocation(update);
+    }
+
+    private void mergeVehicleUpdate(VehicleLocation existing, VehicleLocation update) {
+        if (update.getModel() != null) {
+            existing.setModel(update.getModel());
+        }
+        if (update.getVehicleType() != null) {
+            existing.setVehicleType(update.getVehicleType());
+        }
+        if (update.getCurrentLocation() != null) {
+            existing.setCurrentLocation(update.getCurrentLocation());
+        }
+        if (update.getIsAvailable() != null) {
+            existing.setIsAvailable(update.getIsAvailable());
+        }
+        if (update.getIsActive() != null) {
+            existing.setIsActive(update.getIsActive());
+        }
+    }
+
+    private void unsubscribeFleetUpdates() {
+        fleetSubscribed = false;
+        webSocketManager.unsubscribeFleet();
+        if (fleetWebSocketConnectedByFragment && webSocketManager.isConnected()) {
+            webSocketManager.disconnect();
+            fleetWebSocketConnectedByFragment = false;
+        }
     }
 
     private void showError(String message) {
@@ -377,6 +462,8 @@ public class UnregisteredFragment extends Fragment {
 
     @Override
     public void onDestroyView() {
+        unsubscribeFleetUpdates();
+        fleetVehicles.clear();
         if (mapManager != null) {
             mapManager.clearVehicleMarkers();
         }

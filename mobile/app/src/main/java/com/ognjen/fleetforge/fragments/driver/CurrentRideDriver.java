@@ -22,9 +22,8 @@ import androidx.lifecycle.ViewModelProvider;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 import com.ognjen.fleetforge.BuildConfig;
 import com.ognjen.fleetforge.R;
-import com.ognjen.fleetforge.api.RideService;
-import com.ognjen.fleetforge.dtos.driver.DriverLocationUpdateRequestDTO;
-import com.ognjen.fleetforge.dtos.driver.DriverLocationUpdateResponseDTO;
+import com.ognjen.fleetforge.auth.AuthManager;
+import com.ognjen.fleetforge.dtos.location.DriverLocationUpdateMessage;
 import com.ognjen.fleetforge.dtos.ride.FinishRideResponseDTO;
 import com.ognjen.fleetforge.dtos.ride.RideTrackingDTO;
 import com.ognjen.fleetforge.dtos.ride.WaypointDTO;
@@ -33,8 +32,10 @@ import com.ognjen.fleetforge.model.GeoPoint;
 import com.ognjen.fleetforge.api.RideService;
 import com.ognjen.fleetforge.api.RoutingService;
 import com.ognjen.fleetforge.api.RetrofitClient;
+import com.ognjen.fleetforge.utils.BearingUtil;
 import com.ognjen.fleetforge.utils.MapManager;
 import com.ognjen.fleetforge.utils.RouteSimulator;
+import com.ognjen.fleetforge.utils.WebSocketManager;
 
 import org.osmdroid.config.Configuration;
 import org.osmdroid.views.MapView;
@@ -80,6 +81,8 @@ public class CurrentRideDriver extends Fragment {
     private RouteSimulator routeSimulator;
     private Handler simulationHandler;
     private Runnable simulationRunnable;
+    private WebSocketManager webSocketManager;
+    private GeoPoint lastCoord;
     private static final int SIMULATION_INTERVAL_MS = 2000; // 2 seconds
     private static final int SIMULATION_STEP_SIZE = 5; // Skip 5 coordinates per update
     private static final double WAYPOINT_THRESHOLD = 0.0005; // ~50 meters
@@ -195,6 +198,15 @@ public class CurrentRideDriver extends Fragment {
         rideService = RetrofitClient.getInstance().getRideService();
         routingService = new RoutingService(MAPBOX_API_KEY);
         simulationHandler = new Handler(Looper.getMainLooper());
+        webSocketManager = WebSocketManager.getInstance();
+        ensureLocationWebSocketConnected();
+    }
+
+    private void ensureLocationWebSocketConnected() {
+        String token = AuthManager.getInstance().getToken();
+        if (token != null && !webSocketManager.isConnected()) {
+            webSocketManager.connect(token);
+        }
     }
 
     private void fetchActiveRide() {
@@ -428,6 +440,7 @@ public class CurrentRideDriver extends Fragment {
             Log.e(TAG, "Cannot start simulation: no route coordinates");
             return;
         }
+        lastCoord = null;
         routeSimulator = new RouteSimulator(
                 calculatedRoute.getCoordinates(),
                 SIMULATION_STEP_SIZE
@@ -549,25 +562,21 @@ public class CurrentRideDriver extends Fragment {
     }
 
     private void sendLocationUpdateToBackend(GeoPoint location) {
-        DriverLocationUpdateRequestDTO request = new DriverLocationUpdateRequestDTO(location);
+        ensureLocationWebSocketConnected();
 
-        Call<DriverLocationUpdateResponseDTO> call = rideService.updateDriverLocation(request);
-        call.enqueue(new Callback<DriverLocationUpdateResponseDTO>() {
-            @Override
-            public void onResponse(Call<DriverLocationUpdateResponseDTO> call,
-                                   Response<DriverLocationUpdateResponseDTO> response) {
-                if (response.isSuccessful()) {
-                    Log.d(TAG, "Location updated: " + location.getLatitude() + ", " + location.getLongitude());
-                } else {
-                    Log.w(TAG, "Failed to update location: " + response.code());
-                }
-            }
+        double azimuth = lastCoord != null
+                ? BearingUtil.computeAzimuth(lastCoord, location)
+                : 0;
+        GeoPoint locationWithAzimuth = new GeoPoint(
+                location.getLatitude(),
+                location.getLongitude(),
+                azimuth
+        );
+        lastCoord = locationWithAzimuth;
 
-            @Override
-            public void onFailure(Call<DriverLocationUpdateResponseDTO> call, Throwable t) {
-                Log.e(TAG, "Error updating location", t);
-            }
-        });
+        webSocketManager.sendDriverLocation(
+                new DriverLocationUpdateMessage(locationWithAzimuth)
+        );
     }
 
     private void checkWaypointCompletion(GeoPoint currentLocation) {

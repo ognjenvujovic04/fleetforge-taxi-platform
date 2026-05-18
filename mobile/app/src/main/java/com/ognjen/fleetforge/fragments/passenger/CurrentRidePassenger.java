@@ -17,6 +17,7 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
+import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewModelProvider;
 
 import com.google.android.material.bottomnavigation.BottomNavigationView;
@@ -35,7 +36,10 @@ import com.ognjen.fleetforge.model.GeoPoint;
 import com.ognjen.fleetforge.api.RoutingService;
 import com.ognjen.fleetforge.api.RideService;
 import com.ognjen.fleetforge.api.RetrofitClient;
+import com.ognjen.fleetforge.auth.AuthManager;
+import com.ognjen.fleetforge.dtos.location.RideLocationUpdateMessage;
 import com.ognjen.fleetforge.utils.MapManager;
+import com.ognjen.fleetforge.utils.WebSocketManager;
 
 import org.osmdroid.config.Configuration;
 import org.osmdroid.views.MapView;
@@ -54,7 +58,7 @@ public class CurrentRidePassenger extends Fragment {
 
     private static final String TAG = "CurrentRidePassenger";
     private static final String MAPBOX_API_KEY = BuildConfig.MAPBOX_API_KEY;
-    private static final int POLLING_INTERVAL_MS = 2000;
+    private static final int STATUS_POLL_INTERVAL_MS = 5000;
 
     private MapView mapView;
     private FrameLayout loadingOverlay;
@@ -82,10 +86,12 @@ public class CurrentRidePassenger extends Fragment {
 
     private RideTrackingDTO currentRide;
     private CalculatedRoute calculatedRoute;
-    private Handler pollingHandler;
-    private Runnable pollingRunnable;
-    private boolean isPolling = false;
+    private Handler statusPollHandler;
+    private Runnable statusPollRunnable;
+    private boolean isStatusPolling = false;
     private Marker driverCarMarker;
+    private WebSocketManager webSocketManager;
+    private Long subscribedRideId;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -162,7 +168,8 @@ public class CurrentRidePassenger extends Fragment {
     private void initializeServices() {
         routingService = new RoutingService(MAPBOX_API_KEY);
         rideService = RetrofitClient.getInstance().getRideService();
-        pollingHandler = new Handler(Looper.getMainLooper());
+        statusPollHandler = new Handler(Looper.getMainLooper());
+        webSocketManager = WebSocketManager.getInstance();
     }
 
     private void observeViewModel() {
@@ -171,7 +178,8 @@ public class CurrentRidePassenger extends Fragment {
         viewModel.getNoActiveRide().observe(getViewLifecycleOwner(), noRide -> {
             if (noRide != null && noRide) {
                 showNoRideMessage();
-                stopPolling();
+                stopStatusPolling();
+                unsubscribeRideLocation();
             }
         });
 
@@ -190,29 +198,119 @@ public class CurrentRidePassenger extends Fragment {
         if (tracking == null) return;
 
         if ("COMPLETED".equals(tracking.getStatus())) {
-            stopPolling();
+            stopStatusPolling();
+            unsubscribeRideLocation();
             showRatingDialog(tracking);
             return;
         }
 
+        boolean isInitialLoad = currentRide == null;
         String previousStatus = currentRide != null ? currentRide.getStatus() : null;
+        Long previousRideId = currentRide != null ? currentRide.getRideId() : null;
 
-        currentRide = tracking;
-
-        if (!tracking.getStatus().equals(previousStatus)) {
-            displayRideData();
-            driverCarMarker = null;
+        if (isInitialLoad) {
+            applyRideSnapshot(tracking);
+            return;
         }
 
-        calculateAndDisplayRoute();
+        applyStatusUpdate(tracking, previousStatus, previousRideId);
+    }
 
-        if (!isPolling) {
-            startPolling();
+    private void applyRideSnapshot(RideTrackingDTO tracking) {
+        currentRide = tracking;
+
+        displayRideData();
+        calculateAndDisplayRoute();
+        subscribeToRideLocation(tracking.getRideId());
+
+        if (!isStatusPolling) {
+            startStatusPolling();
         }
 
         loadingOverlay.setVisibility(View.GONE);
         noRideMessage.setVisibility(View.GONE);
         infoCard.setVisibility(View.VISIBLE);
+    }
+
+    private void applyStatusUpdate(RideTrackingDTO tracking, String previousStatus, Long previousRideId) {
+        if (currentRide == null) return;
+
+        currentRide.setStatus(tracking.getStatus());
+        if (tracking.getPanicActivated() != null) {
+            currentRide.setPanicActivated(tracking.getPanicActivated());
+        }
+        if (tracking.getDriver() != null) {
+            currentRide.setDriver(tracking.getDriver());
+        }
+
+        if (!tracking.getStatus().equals(previousStatus)) {
+            displayRideData();
+            driverCarMarker = null;
+            calculateAndDisplayRoute();
+        }
+
+        if (tracking.getRideId() != null && !tracking.getRideId().equals(previousRideId)) {
+            subscribeToRideLocation(tracking.getRideId());
+        }
+
+        loadingOverlay.setVisibility(View.GONE);
+        noRideMessage.setVisibility(View.GONE);
+        infoCard.setVisibility(View.VISIBLE);
+    }
+
+    private void ensureLocationWebSocketConnected() {
+        String token = AuthManager.getInstance().getToken();
+        if (token != null && !webSocketManager.isConnected()) {
+            webSocketManager.connect(token);
+        }
+    }
+
+    private void subscribeToRideLocation(Long rideId) {
+        if (rideId == null) return;
+
+        ensureLocationWebSocketConnected();
+
+        if (rideId.equals(subscribedRideId)) {
+            return;
+        }
+
+        unsubscribeRideLocation();
+        subscribedRideId = rideId;
+
+        if (webSocketManager.isConnected()) {
+            webSocketManager.subscribeToRideLocation(rideId, this::onRideLocationUpdate);
+            return;
+        }
+
+        Observer<Boolean> connectionObserver = new Observer<Boolean>() {
+            @Override
+            public void onChanged(Boolean connected) {
+                if (Boolean.TRUE.equals(connected) && rideId.equals(subscribedRideId)) {
+                    webSocketManager.getConnectionStatus().removeObserver(this);
+                    webSocketManager.subscribeToRideLocation(rideId, CurrentRidePassenger.this::onRideLocationUpdate);
+                }
+            }
+        };
+        webSocketManager.getConnectionStatus().observe(getViewLifecycleOwner(), connectionObserver);
+    }
+
+    private void onRideLocationUpdate(RideLocationUpdateMessage update) {
+        if (currentRide == null || update.getRideId() == null
+                || !update.getRideId().equals(currentRide.getRideId())) {
+            return;
+        }
+
+        if (update.getCurrentLocation() != null) {
+            currentRide.setCurrentLocation(update.getCurrentLocation());
+            updateDriverCarMarker();
+        }
+    }
+
+    private void unsubscribeRideLocation() {
+        if (subscribedRideId != null) {
+            webSocketManager.unsubscribeRideLocation(subscribedRideId);
+            subscribedRideId = null;
+        }
     }
 
     private void displayRideData() {
@@ -369,8 +467,13 @@ public class CurrentRidePassenger extends Fragment {
             );
         } else {
             driverCarMarker.setPosition(newPosition);
-            mapView.invalidate();
         }
+
+        if (currentLocation.getAzimuth() != null) {
+            driverCarMarker.setRotation(currentLocation.getAzimuth().floatValue());
+        }
+
+        mapView.invalidate();
     }
 
     private void updateDistanceAndTime() {
@@ -381,28 +484,28 @@ public class CurrentRidePassenger extends Fragment {
         timeText.setText(calculatedRoute.getEstimatedMinutes() + " min");
     }
 
-    private void startPolling() {
-        if (isPolling) return;
+    private void startStatusPolling() {
+        if (isStatusPolling) return;
 
-        isPolling = true;
-        pollingRunnable = new Runnable() {
+        isStatusPolling = true;
+        statusPollRunnable = new Runnable() {
             @Override
             public void run() {
-                if (isPolling) {
-                    fetchActiveRide();
-                    pollingHandler.postDelayed(this, POLLING_INTERVAL_MS);
+                if (isStatusPolling) {
+                    viewModel.fetchActiveRideTracking();
+                    statusPollHandler.postDelayed(this, STATUS_POLL_INTERVAL_MS);
                 }
             }
         };
 
-        pollingHandler.postDelayed(pollingRunnable, POLLING_INTERVAL_MS);
+        statusPollHandler.postDelayed(statusPollRunnable, STATUS_POLL_INTERVAL_MS);
     }
 
-    private void stopPolling() {
-        if (pollingHandler != null && pollingRunnable != null) {
-            pollingHandler.removeCallbacks(pollingRunnable);
-            isPolling = false;
-            Log.d(TAG, "Stopped polling");
+    private void stopStatusPolling() {
+        if (statusPollHandler != null && statusPollRunnable != null) {
+            statusPollHandler.removeCallbacks(statusPollRunnable);
+            isStatusPolling = false;
+            Log.d(TAG, "Stopped status polling");
         }
     }
 
@@ -520,9 +623,11 @@ public class CurrentRidePassenger extends Fragment {
         if (mapView != null) {
             mapView.onResume();
         }
-        // Resume polling if we have an active ride
-        if (currentRide != null && !isPolling) {
-            startPolling();
+        if (currentRide != null) {
+            subscribeToRideLocation(currentRide.getRideId());
+            if (!isStatusPolling) {
+                startStatusPolling();
+            }
         }
     }
 
@@ -532,13 +637,15 @@ public class CurrentRidePassenger extends Fragment {
         if (mapView != null) {
             mapView.onPause();
         }
-        stopPolling();
+        stopStatusPolling();
+        unsubscribeRideLocation();
     }
 
     @Override
     public void onDestroyView() {
         super.onDestroyView();
-        stopPolling();
+        stopStatusPolling();
+        unsubscribeRideLocation();
         if (mapManager != null) {
             mapManager.clearAll();
         }

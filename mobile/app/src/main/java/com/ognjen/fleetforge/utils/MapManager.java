@@ -12,7 +12,9 @@ import com.ognjen.fleetforge.R;
 import com.ognjen.fleetforge.model.VehicleLocation;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class MapManager {
     private Polyline currentRoute;
@@ -26,6 +28,7 @@ public class MapManager {
 
     // Store markers so we can clear them later
     private List<Marker> vehicleMarkers = new ArrayList<>();
+    private final Map<Long, Marker> vehicleMarkersById = new HashMap<>();
 
     public MapManager(MapView mapView, Context context) {
         this.mapView = mapView;
@@ -39,35 +42,52 @@ public class MapManager {
     }
 
     public void displayVehicles(List<VehicleLocation> vehicles) {
+        clearVehicleMarkers();
         if (vehicles == null || vehicles.isEmpty()) {
             Log.d(TAG, "No vehicles to display");
             return;
         }
 
-        clearVehicleMarkers();
-
         for (VehicleLocation vehicle : vehicles) {
-            if (vehicle.getCurrentLocation() != null) {
-                GeoPoint point = new GeoPoint(
-                        vehicle.getCurrentLocation().getLatitude(),
-                        vehicle.getCurrentLocation().getLongitude()
-                );
+            updateVehicleLocation(vehicle);
+        }
+    }
 
-                Marker marker = new Marker(mapView);
-                marker.setPosition(point);
+    public void updateVehicleLocation(VehicleLocation vehicle) {
+        if (vehicle == null || vehicle.getVehicleId() == null || vehicle.getCurrentLocation() == null) {
+            return;
+        }
 
-                marker.setTitle(vehicle.getModel());
-                marker.setSnippet("Type: " + vehicle.getVehicleType());
+        GeoPoint point = new GeoPoint(
+                vehicle.getCurrentLocation().getLatitude(),
+                vehicle.getCurrentLocation().getLongitude()
+        );
 
-                if (vehicle.getIsAvailable()) {
-                    marker.setIcon(context.getResources().getDrawable(R.drawable.ic_taxi_available));
-                } else {
-                    marker.setIcon(context.getResources().getDrawable(R.drawable.ic_taxi_occupied));
-                }
-
-                mapView.getOverlays().add(marker);
-                vehicleMarkers.add(marker);
+        Marker marker = vehicleMarkersById.get(vehicle.getVehicleId());
+        if (marker == null) {
+            marker = new Marker(mapView);
+            marker.setTitle(vehicle.getModel());
+            marker.setSnippet("Type: " + vehicle.getVehicleType());
+            marker.setIcon(context.getResources().getDrawable(
+                    Boolean.TRUE.equals(vehicle.getIsAvailable())
+                            ? R.drawable.ic_taxi_available
+                            : R.drawable.ic_taxi_occupied
+            ));
+            mapView.getOverlays().add(marker);
+            vehicleMarkers.add(marker);
+            vehicleMarkersById.put(vehicle.getVehicleId(), marker);
+        } else {
+            if (Boolean.TRUE.equals(vehicle.getIsAvailable())) {
+                marker.setIcon(context.getResources().getDrawable(R.drawable.ic_taxi_available));
+            } else {
+                marker.setIcon(context.getResources().getDrawable(R.drawable.ic_taxi_occupied));
             }
+        }
+
+        marker.setPosition(point);
+        Double azimuth = vehicle.getCurrentLocation().getAzimuth();
+        if (azimuth != null) {
+            marker.setRotation(azimuth.floatValue());
         }
 
         mapView.invalidate();
@@ -78,6 +98,7 @@ public class MapManager {
             mapView.getOverlays().remove(marker);
         }
         vehicleMarkers.clear();
+        vehicleMarkersById.clear();
         mapView.invalidate();
     }
 
@@ -101,6 +122,7 @@ public class MapManager {
     public void clearAll() {
         mapView.getOverlays().clear();
         vehicleMarkers.clear();
+        vehicleMarkersById.clear();
         mapView.invalidate();
     }
 
