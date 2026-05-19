@@ -10,4 +10,4 @@ export interface RideLocationUpdate {
   updatedAt: string;
 }
 
-export { VehicleLocationDTO };
+export type { VehicleLocationDTO };
